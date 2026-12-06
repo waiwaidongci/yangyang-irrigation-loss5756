@@ -65,6 +65,31 @@ curl --fail http://127.0.0.1:18241/api/auth/login \
 
 后续请求需提供 `Authorization: Bearer <access_token>`。读接口使用 `limit`、`offset` 分页。数据名称在同一工程内唯一，重复上传相同内容返回同一批次 ID。
 
+## 外包队分片领取噪声精确率/召回率
+
+分析员完成 `POST /api/runs` 并由审核员 `PUT /api/runs/{id}/review` 批准（`approve`）后，获批运行的留出支线（报告 `artifact.records`，即固定 28% 分层留出集）被按顺序切分为若干稳定支线（默认每 8 条一条，`branch-01`…）。外包队按片领取指标时，服务端把预测标记 `review` 与实况 `confirmed_loss` 交叉计数为 `tp/fp/fn/tn`，对计数加拉普拉斯噪声（计数查询敏感度 1，尺度 `1/epsilon`），再由带噪计数计算 `precision` 与 `recall`。
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/metric-branches?run_id=<id>` | 支线目录：成员 ID、原始交叉计数、各支线持久隐私余额与该版本旧报 |
+| `POST /api/metric-claims` | 按片领取；请求体 `run_id`、`branches`（支线 ID 数组，或 `{branch_id, observation_ids}` 显式分组；省略表示整片）、`mode`（`auto`/`fresh`/`reuse`）、`noise_scope`（`branch` 每条支线独立噪声并求和，或 `piece` 整片单次噪声）、`epsilon`（每条支线扣减的隐私额度与噪声参数，默认 1）、可选 `seed`、`piece` |
+| `POST /api/metric-claims/assemble` | 只拼旧报、绝不扣额度，等价于 `mode=reuse` |
+| `GET /api/metric-claims/assembly-preview?run_id=<id>&branches=branch-01&branches=branch-02` | 不落库的拼全预检 |
+| `GET /api/metric-claims` / `GET /api/metric-claims/{id}` | 领取列表 / 回读原报 |
+| `POST /api/metric-branches/budget` 或 `PUT /api/metric-branches/{branch_id}/budget` | 以 `{run_id, branch_id, balance}` 置额或 `{delta}` 增减（任何登录用户可调用，全程写审计） |
+
+同一协议另有别名前缀 `/api/shard-claims`、`/api/claims`、`/api/privacy-claims` 与 `/api/shard-branches`、`/api/privacy-branches`。完整字段见 `/openapi.json` 与 `GET /api/workflow` 的 `privacy_claims`。
+
+关键规则（与交接约定一致）：
+
+- **同版拼全免扣**：版本键由数据集 SHA-256、调参、固定留出/阈值与隐私契约哈希得到。`auto` 先在同版成功旧报的带噪计数块中寻找恰好覆盖请求范围、成员互不重叠的精确拼合；命中则求和沿用原带噪计数（不产生新噪声、不扣额度），返回 `kind=assembled` 与 `assembled_from` 来源报告。
+- **整片重估少叠噪声**：`noise_scope=piece` 对整片交叉计数只加一份拉普拉斯向量（`noise.layers=1`）；`branch` 模式按支线各加一份再求和（`layers=支线数`），拼合多份旧报则叠加对应份数噪声。无论哪种重估，片内每根支线都按 `epsilon` 扣除持久余额。
+- **余额是持久账本**：额度按 `(version_key, branch_id)` 存于 PostgreSQL `privacy_ledgers`，跨班次、跨进程沿用，默认每支线 100（`PRIVACY_DEFAULT_BALANCE`）。
+- **并发重叠整片停扣停算**：扣减在单个事务内对所有支线行按序 `FOR UPDATE` 并取版本级咨询锁，先校验全部余额再扣款；任一支线余额不足即返回 `402 privacy_budget_exhausted`（含 `shortages`），整片回滚、无任何部分扣减、不计算新结果。此时仍可用 `mode=reuse`/`/assemble` 领取能由旧报拼出的带噪旧数。
+- **重试不重复扣额度**：`Idempotency-Key` 与运行接口同义；同一用户同键同请求体重试直接回读原领取报告，不再次扣款；同键不同请求体返回 `409 request_key_conflict`。并发同键请求由唯一约束保证只有一条报告，落败事务回滚扣款并回读胜出原报。
+
+核心纯逻辑在 `backend/src/domain/privacy.py`（交叉计数、拉普拉斯采样、两率、范围校验、精确拼合），表结构见 `backend/migrations/003_metric_claims.sql`，单元测试见 `backend/tests/test_privacy_shards_unit.py`。
+
 ## 观测与算法
 
 每行均需提供批次内唯一的 `id`。范围、参数默认值和错误由 `/api/workflow` 与 API 共同约束。

@@ -11,6 +11,10 @@ class Settings:
     token_seconds: int = int(os.getenv("TOKEN_SECONDS", "3600"))
     seed_demo: bool = os.getenv("SEED_DEMO", "").lower() == "true"
     demo_password: str = os.getenv("DEMO_PASSWORD", "")
+    privacy_default_balance: float = float(os.getenv("PRIVACY_DEFAULT_BALANCE", "100"))
+    privacy_branch_size: int = int(os.getenv("PRIVACY_BRANCH_SIZE", "8"))
+    privacy_epsilon_default: float = float(os.getenv("PRIVACY_EPSILON_DEFAULT", "1.0"))
+    privacy_epsilon_max: float = float(os.getenv("PRIVACY_EPSILON_MAX", "20"))
 
     def validate(self) -> None:
         if len(self.jwt_secret) < 32:
